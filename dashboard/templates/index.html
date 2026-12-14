@@ -1,0 +1,95 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Live E-Commerce Order Monitor</title>
+  <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+  <style>
+    :root { color-scheme: dark; --bg:#0b1220; --panel:#121d30; --muted:#9aa9bd; --line:#26364d; --accent:#56c8a5; }
+    * { box-sizing:border-box; }
+    body { margin:0; background:var(--bg); color:#edf3fa; font:15px Arial,sans-serif; }
+    header { padding:26px 5vw; border-bottom:1px solid var(--line); display:flex; justify-content:space-between; align-items:center; gap:12px; flex-wrap:wrap; }
+    h1 { margin:0 0 7px; font-size:clamp(22px,3vw,30px); }
+    .muted { color:var(--muted); }
+    .status { color:var(--accent); font-weight:bold; }
+    main { max-width:1250px; margin:26px auto; padding:0 20px 40px; }
+    .cards { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:16px; }
+    .card,.panel { background:var(--panel); border:1px solid var(--line); border-radius:14px; padding:20px; }
+    .card .label { color:var(--muted); font-size:13px; }
+    .value { font-size:30px; font-weight:700; margin-top:12px; }
+    .panel { margin-top:18px; }
+    .panel h2 { font-size:18px; margin:0 0 16px; }
+    .chart-wrap { height:310px; }
+    table { width:100%; border-collapse:collapse; }
+    th,td { padding:12px 10px; border-bottom:1px solid var(--line); text-align:left; }
+    th { color:var(--muted); font-size:12px; text-transform:uppercase; }
+    .table-wrap { overflow-x:auto; }
+    @media(max-width:720px) { .cards { grid-template-columns:1fr; } .chart-wrap {height:250px;} }
+  </style>
+</head>
+<body>
+<header>
+  <div><h1>Live E-Commerce Order Monitor</h1><div class="muted">Kafka + Spark Structured Streaming</div></div>
+  <div><span class="status">● LIVE</span><div class="muted" id="updated">Waiting for data…</div></div>
+</header>
+<main>
+  <section class="cards">
+    <div class="card"><div class="label">Orders in latest available windows</div><div class="value" id="orders">0</div></div>
+    <div class="card"><div class="label">Revenue in latest available windows</div><div class="value" id="revenue">₹0.00</div></div>
+    <div class="card"><div class="label">Categories reporting</div><div class="value" id="categories">0</div></div>
+  </section>
+  <section class="panel">
+    <h2>Revenue by Category (latest window results)</h2>
+    <div class="chart-wrap"><canvas id="revenueChart"></canvas></div>
+  </section>
+  <section class="panel">
+    <h2>Windowed Category Metrics</h2>
+    <div class="table-wrap">
+      <table><thead><tr><th>Window start (UTC)</th><th>Category</th><th>Region</th><th>Orders</th><th>Revenue</th><th>Avg. order</th></tr></thead>
+      <tbody id="rows"><tr><td colspan="6" class="muted">Waiting for streaming data…</td></tr></tbody></table>
+    </div>
+  </section>
+  <p class="muted">Dashboard refreshes every 3 seconds. Window size: 1 minute; slide: 30 seconds; watermark: 2 minutes.</p>
+</main>
+<script>
+let chart;
+async function refresh() {
+  try {
+    const response = await fetch('/api/metrics', {cache:'no-store'});
+    const data = await response.json();
+    const items = data.windows || [];
+    document.getElementById('updated').textContent =
+      data.updated_at ? 'Updated: ' + new Date(data.updated_at).toLocaleTimeString() : data.status;
+    const totalOrders = items.reduce((s,x)=>s+x.total_orders,0);
+    const totalRevenue = items.reduce((s,x)=>s+x.total_revenue,0);
+    const cats = [...new Set(items.map(x=>x.category))];
+    document.getElementById('orders').textContent = totalOrders.toLocaleString();
+    document.getElementById('revenue').textContent = '₹' + totalRevenue.toFixed(2);
+    document.getElementById('categories').textContent = cats.length;
+
+    const byCategory = {};
+    items.forEach(x => byCategory[x.category] = (byCategory[x.category] || 0) + x.total_revenue);
+    const labels = Object.keys(byCategory);
+    const values = labels.map(k=>byCategory[k]);
+    if (chart) chart.destroy();
+    chart = new Chart(document.getElementById('revenueChart'), {
+      type:'bar',
+      data:{labels, datasets:[{label:'Revenue',data:values,borderWidth:1}]},
+      options:{responsive:true,maintainAspectRatio:false,plugins:{legend:{labels:{color:'#edf3fa'}}},
+        scales:{x:{ticks:{color:'#9aa9bd'},grid:{color:'#26364d'}},
+                y:{beginAtZero:true,ticks:{color:'#9aa9bd'},grid:{color:'#26364d'}}}}
+    });
+    const sorted = [...items].sort((a,b)=>b.window_start.localeCompare(a.window_start));
+    document.getElementById('rows').innerHTML = sorted.length ? sorted.map(x =>
+      `<tr><td>${new Date(x.window_start).toLocaleTimeString()}</td><td>${escapeHtml(x.category)}</td><td>${escapeHtml(x.region)}</td><td>${x.total_orders}</td><td>₹${x.total_revenue.toFixed(2)}</td><td>₹${x.average_order_value.toFixed(2)}</td></tr>`
+    ).join('') : '<tr><td colspan="6" class="muted">No completed window results yet. Keep the producer running.</td></tr>';
+  } catch(e) { document.getElementById('updated').textContent = 'Connecting…'; }
+}
+function escapeHtml(value) {
+  return String(value).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+}
+refresh(); setInterval(refresh,3000);
+</script>
+</body>
+</html>
